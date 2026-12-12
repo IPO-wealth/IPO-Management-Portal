@@ -1329,20 +1329,25 @@ function appProfitShare(app){ const n = Number(app.profitSharePct); return (app.
 function calcAllotmentSale(app){
   const applicable = app.allotmentStatus === 'Allotted' && app.saleStatus === 'Sold' && isFilled(app.saleAmount);
   if (!applicable){
-    return { applicable:false, calculatedGross:null, grossFinal:null, grossOverridden:false, calculatedOur:null, ourFinal:null, ourOverridden:false, calculatedClient:null, clientFinal:null, clientOverridden:false };
+    return { applicable:false, calculatedGross:null, grossFinal:null, grossOverridden:false, calculatedOur:null, ourFinal:null, ourOverridden:false, calculatedClient:null, clientFinal:null, clientOverridden:false, commission:0, commissionTo:null, commissionFrom:null };
   }
   const applied = Number(app.amountApplied)||0;
   const sale = Number(app.saleAmount)||0;
-  const calculatedGross = applied + (appProfitShare(app)/100)*(sale-applied);
+  // Sub-reference commission: a % of the total profit, stamped on the application when the sale was entered.
+  const profitTotal = sale - applied;
+  const commPct = Number(app.commissionPct)||0;
+  const commission = (commPct > 0 && profitTotal > 0) ? Math.round(commPct/100*profitTotal) : 0;
+  const commissionFrom = app.commissionFrom === 'ours' ? 'ours' : 'client';
+  const calculatedGross = applied + (appProfitShare(app)/100)*profitTotal + (commissionFrom==='client' ? commission : 0);
   const grossOverridden = !!app.grossReceivedOverridden && isFilled(app.grossReceived);
   const grossFinal = grossOverridden ? Number(app.grossReceived) : calculatedGross;
-  const calculatedOur = grossFinal - applied;
+  const calculatedOur = grossFinal - applied - commission;
   const ourOverridden = !!app.ourProfitOverridden && isFilled(app.ourProfit);
   const ourFinal = ourOverridden ? Number(app.ourProfit) : calculatedOur;
   const calculatedClient = sale - grossFinal;
   const clientOverridden = !!app.clientProfitOverridden && isFilled(app.clientProfit);
   const clientFinal = clientOverridden ? Number(app.clientProfit) : calculatedClient;
-  return { applicable:true, calculatedGross, grossFinal, grossOverridden, calculatedOur, ourFinal, ourOverridden, calculatedClient, clientFinal, clientOverridden };
+  return { applicable:true, calculatedGross, grossFinal, grossOverridden, calculatedOur, ourFinal, ourOverridden, calculatedClient, clientFinal, clientOverridden, commission, commissionTo: commission>0 ? (app.commissionTo||null) : null, commissionFrom: commission>0 ? commissionFrom : null };
 }
 // Back-compat alias used across stats/reports/excel for the business-side profit ("Our Profit")
 function calcProfit(app){ const r = calcAllotmentSale(app); return { final: r.applicable ? r.ourFinal : 0, overridden: r.ourOverridden, calculated: r.applicable ? r.calculatedOur : 0 }; }
@@ -3660,7 +3665,8 @@ function viewAllotments(){
         { hidden:true, key:'grossReceived', label:'Gross Received', num:true, sum:'money', val:r=>{ const c=calcAllotmentSale(r); return c.applicable?c.grossFinal:0; }, render:r=>{ const c=calcAllotmentSale(r); return c.applicable?(fmtMoney(c.grossFinal)+(c.grossOverridden?overrideBadge('Gross Received', c.calculatedGross, c.grossFinal, r.overrideReason, r.overrideChangedAt):'')):'—'; } },
         { key:'amountReceiveStatus', label:'Recovery Status', val:r=>r.amountReceiveStatus||'', render:r=>r.amountReceiveStatus?`<span class="clickable" title="Click to quick-edit" onclick="event.stopPropagation(); quickEditRecoveryStatus(${r.id})">${badge(r.amountReceiveStatus)}</span>`:'—' },
         { key:'ourProfit', label:'Our Profit', num:true, sum:'money', val:r=>{ const c=calcAllotmentSale(r); return c.applicable?c.ourFinal:0; }, render:r=>{ const c=calcAllotmentSale(r); return c.applicable?(fmtMoney(c.ourFinal)+(c.ourOverridden?overrideBadge('Our Profit', c.calculatedOur, c.ourFinal, r.overrideReason, r.overrideChangedAt):'')):'—'; } },
-        { key:'clientProfit', label:'Client Profit', num:true, sum:'money', val:r=>{ const c=calcAllotmentSale(r); return c.applicable?c.clientFinal:0; }, render:r=>{ const c=calcAllotmentSale(r); return c.applicable?(fmtMoney(c.clientFinal)+(c.clientOverridden?overrideBadge('Client Profit', c.calculatedClient, c.clientFinal, r.overrideReason, r.overrideChangedAt):'')):'—'; } }
+        { key:'clientProfit', label:'Client Profit', num:true, sum:'money', val:r=>{ const c=calcAllotmentSale(r); return c.applicable?c.clientFinal:0; }, render:r=>{ const c=calcAllotmentSale(r); return c.applicable?(fmtMoney(c.clientFinal)+(c.clientOverridden?overrideBadge('Client Profit', c.calculatedClient, c.clientFinal, r.overrideReason, r.overrideChangedAt):'')):'—'; } },
+        { key:'commission', label:'Sub-ref commission', num:true, sum:'money', val:r=>{ const c=calcAllotmentSale(r); return c.applicable?(c.commission||0):0; }, render:r=>{ const c=calcAllotmentSale(r); return c.applicable&&c.commission>0?`${fmtMoney(c.commission)}<div class="small-muted">${escapeHtml(c.commissionTo||'')}</div>`:'<span class="small-muted">—</span>'; } },
       ],
       rowActions: r => `<button class="btn btn-sm btn-primary" onclick="editAllotmentSale(${r.id})">Update</button>`
     }));
@@ -3799,6 +3805,7 @@ function allotmentSaleModalBody(a){
       ${fieldHtml({key:'saleAmount',label:'Sale Amount (total for the full allotted lot)',type:'number'}, a.saleAmount!=null?a.saleAmount:'')}
       <div class="f-group"><label>Money debited from (applied bank)</label><div style="padding:8px 0;"><b>${escapeHtml((findBank(a.bankAccountId)||{}).bankName||'—')}</b> <span class="small-muted">${a.amountApplied?fmtMoney(a.amountApplied):''}</span></div></div>
       <div class="f-group"><label>Money credited to (bank name)</label><input type="text" id="fld_creditBank" list="creditBankList" value="${escapeHtml(a.creditBank||'')}" placeholder="Pick one of your banks or type a name"><datalist id="creditBankList">${S.bankAccounts.map(b=>`<option value="${escapeHtml(b.bankName)}">`).join('')}</datalist><div class="hint">Can differ from the bank it was debited from.</div></div>
+      ${commissionFieldHtml(a)}
     </div>
     <div id="grossOurClientWrap" data-applied="${Number(a.amountApplied)||0}" style="margin-top:14px;">${grossOurClientFieldsHtml(a, calc)}</div>
     <p class="hint">Applied Amount: ${fmtMoney(a.amountApplied)}${a.applicationStatus!=='Applied'?'<br><b>Note:</b> allotment results are normally only entered once the application status is "Applied".':''}</p>`;
@@ -3860,10 +3867,13 @@ function allotLiveCalc(){
   const applied = Number(w.dataset.applied)||0, sale = Number(g('saleAmount').value)||0, sh = Number(g('profitSharePct').value);
   if (g('profitSharePct').value==='' || isNaN(sh) || sh<0 || sh>100) return;
   const gE=g('grossReceived'), oE=g('ourProfit'), cE=g('clientProfit'); if (!gE||!oE||!cE) return;
-  const calcG = applied + sh/100*(sale-applied);
+  const cpE = g('commissionPct'), cfE = g('commissionFrom'), profitT = sale-applied;
+  const comm = (cpE && Number(cpE.value)>0 && profitT>0) ? Math.round(Number(cpE.value)/100*profitT) : 0;
+  const cFrom = (cfE && cfE.value==='ours') ? 'ours' : 'client';
+  const calcG = applied + sh/100*profitT + (cFrom==='client' ? comm : 0);
   const gross = (gE.dataset.touched==='1' && gE.value!=='') ? Number(gE.value) : calcG;
   const setv = (el, calc)=>{ if (el.dataset.touched!=='1') el.value = String(Math.round(calc*100)/100); const h = el.parentElement.querySelector('.hint'); if (h) h.textContent = 'Calculated: '+fmtMoney(calc); };
-  setv(gE, calcG); setv(oE, gross-applied); setv(cE, sale-gross);
+  setv(gE, calcG); setv(oE, gross-applied-comm); setv(cE, sale-gross);
 }
 function allotLiveInit(a){
   const g = k => document.getElementById('fld_'+k);
@@ -3872,11 +3882,11 @@ function allotLiveInit(a){
     if (a[f]) el.dataset.touched = '1';
     el.addEventListener('input', ()=>{ el.dataset.touched = '1'; allotLiveCalc(); });
   });
-  ['saleAmount','profitSharePct'].forEach(k=>{ const el=g(k); if (el) el.addEventListener('input', allotLiveCalc); });
+  ['saleAmount','profitSharePct','commissionPct','commissionFrom'].forEach(k=>{ const el=g(k); if (el){ el.addEventListener('input', allotLiveCalc); el.addEventListener('change', allotLiveCalc); } });
   allotLiveCalc();
 }
 async function saveAllotmentSale(id, force){
-  const data = readFields([{key:'creditBank'},{key:'allotmentStatus'},{key:'saleStatus'},{key:'saleDate'},{key:'saleAmount',type:'number'},{key:'profitSharePct',type:'number'},{key:'lotsAllotted',type:'number'},{key:'sharesAllotted',type:'number'},{key:'grossReceived',type:'number'},{key:'amountReceiveStatus'},{key:'ourProfit',type:'number'},{key:'clientProfit',type:'number'}]);
+  const data = readFields([{key:'commissionPct',type:'number'},{key:'commissionFrom'},{key:'creditBank'},{key:'allotmentStatus'},{key:'saleStatus'},{key:'saleDate'},{key:'saleAmount',type:'number'},{key:'profitSharePct',type:'number'},{key:'lotsAllotted',type:'number'},{key:'sharesAllotted',type:'number'},{key:'grossReceived',type:'number'},{key:'amountReceiveStatus'},{key:'ourProfit',type:'number'},{key:'clientProfit',type:'number'}]);
   const a = findApp(id);
   const ipo = findIpo(a.ipoId);
   data.allotmentDate = ipo ? (ipo.allotmentDate || null) : null; // hard-locked to the IPO's allotment date
@@ -3903,6 +3913,8 @@ async function saveAllotmentSale(id, force){
   if (data.allotmentStatus === 'Not Allotted'){ data.saleStatus = null; data.saleDate = null; data.saleAmount = null; }
   if (data.allotmentStatus !== 'Allotted'){ data.saleStatus = null; data.lotsAllotted = null; data.sharesAllotted = null; }
   data.creditBank = (data.creditBank||'').trim() || null;
+  if (document.getElementById('fld_commissionPct')){ data.commissionPct = Math.max(0, Number(data.commissionPct)||0); data.commissionFrom = data.commissionFrom==='ours' ? 'ours' : 'client'; data.commissionTo = ((findClient(a.clientId)||{}).subReference||'').trim() || null; }
+  else { delete data.commissionPct; delete data.commissionFrom; }
   if (data.lotsAllotted === '' || data.lotsAllotted === undefined) data.lotsAllotted = null;
   if (data.sharesAllotted === '' || data.sharesAllotted === undefined) data.sharesAllotted = null;
   if (data.allotmentStatus === 'Allotted' && !data.saleStatus) data.saleStatus = 'Pending to Sell';
@@ -4142,6 +4154,7 @@ const REPORT_GROUPS = [
   ['profit','Profit',[['trends','Monthly & charts'],['yearly','By year'],['gap','Our vs Client']]],
   ['settlement','Settlement',[['settlement','Settlement']]],
   ['clients','Clients',[['client','Client analysis'],['scorecard','Scorecards'],['stmt','Statements (PDF)']]],
+  ['commission','Commission',[['commission','Sub-reference commission']]],
   ['ipos','IPOs',[['ipo','IPO analysis']]],
   ['banks','Banks',[['bank','Bank analysis']]],
   ['custom','Custom',[['pivot','Report builder']]]
@@ -4167,6 +4180,7 @@ function reportsTabContent(){
   if (reportsTab==='yearly') return reportYearlySummary();
   if (reportsTab==='settlement') return reportSettlement();
   if (reportsTab==='stmt') return reportStatements();
+  if (reportsTab==='commission') return reportCommission();
   return '';
 }
 function reportTrends(){
@@ -5130,6 +5144,7 @@ function viewSettingsRaw(){
   const refs = S.settings.references || [];
   const subRefs = S.settings.subReferences || [];
   return `
+  ${subRefCommissionCardHtml()}
   <div class="section-card">
     <div class="sc-head"><h3>Reference Names</h3></div>
     <div class="sc-body">
@@ -5501,7 +5516,7 @@ function exportAllToExcel(){
   const banksSheet = S.bankAccounts.map(b=>({ 'Bank ID':b.bankId, 'Bank Name':b.bankName, 'Account Holder':b.accountHolderName, 'Status':b.status, 'UPI IDs': bankUpis(b.id).map(u=>u.upiId).join(', ') }));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(banksSheet), 'Bank Accounts');
 
-  const paymentsSheet = S.payments.map(p=>{ const c=findClient(p.clientId); return { 'Date':toExcelDate(p.date), 'Client':c?c.clientName:'', 'Type':p.type==='in'?'Received from client':'Paid to client', 'Amount':p.amount, 'Mode':p.mode||'', 'Note':p.note||'', 'Unapplied':p.unallocated||0 }; });
+  const paymentsSheet = S.payments.map(p=>{ const c=findClient(p.clientId); return { 'Date':toExcelDate(p.date), 'Client':c?c.clientName:(p.subRef||''), 'Type':p.type==='in'?'Received from client':(p.type==='commission'?'Commission paid to sub reference':'Paid to client'), 'Amount':p.amount, 'Mode':p.mode||'', 'Note':p.note||'', 'Unapplied':p.unallocated||0 }; });
   const upiSheet = S.bankUpiIds.map(u=>{ const b=findBank(u.bankAccountId); return { 'Bank':b?b.bankName:'', 'UPI ID':u.upiId }; });
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(upiSheet), 'Bank UPI IDs');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(paymentsSheet), 'Client Payments');
@@ -8471,6 +8486,68 @@ async function removeHoliday(d){ await saveHolidays(holidayList().filter(x=>x.da
 </script>
 <script>
 function lastCreditBank(clientId){ const p=S.payments.filter(x=>x.clientId===clientId&&x.creditBank).sort((a,b)=>b.date.localeCompare(a.date))[0]; return p?p.creditBank:''; }
+</script>
+<script>
+/* ===== Sub-reference commission ===== */
+const subNorm = x => (x||'').trim().replace(/\s+/g,' ').toLowerCase();
+function subRefCfgAll(){ return S.settings.subRefCommission || {}; }
+function subRefCfg(name){ return subRefCfgAll()[name] || null; }
+function isSubRefHimself(client, name){ const cfg=subRefCfg(name); if (cfg && cfg.own) return cfg.own===client.id; return subNorm(client.clientName)===subNorm(name); }
+function commissionFieldHtml(a){
+  const cl=findClient(a.clientId), sr=((cl&&cl.subReference)||'').trim(); if(!sr) return '';
+  const cfg=subRefCfg(sr), himself=cl&&isSubRefHimself(cl,sr);
+  const has=a.commissionPct!==undefined&&a.commissionPct!==null;
+  if (himself && !has) return '';
+  if (!has && !(cfg&&cfg.on)) return '';
+  const pct = has ? a.commissionPct : ((a.saleStatus!=='Sold' && cfg&&cfg.on) ? cfg.pct : 0);
+  const from = (has&&a.commissionFrom) ? a.commissionFrom : (cfg?cfg.from:'client');
+  return `<div class="f-group"><label>Commission to sub reference ${escapeHtml(sr)} (% of total profit)</label><div style="display:flex;gap:8px;"><input type="number" id="fld_commissionPct" min="0" max="100" step="0.01" value="${pct}" style="flex:1"><select id="fld_commissionFrom" style="flex:1"><option value="client" ${from!=='ours'?'selected':''}>from the client's share</option><option value="ours" ${from==='ours'?'selected':''}>from my share</option></select></div><div class="hint">Use 0 for no commission on this sale.</div></div>`;
+}
+function subRefCommissionCardHtml(){
+  const names=S.settings.subReferences||[]; if(!names.length) return '';
+  const rows=names.map((n,i)=>{ const c=subRefCfg(n)||{on:false,pct:10,from:'client',own:null};
+    const own=`<select onchange="setSubRefCfg(${i},'own',this.value)"><option value="">Same name as the sub reference</option>${S.clients.map(cl=>`<option value="${cl.id}" ${c.own===cl.id?'selected':''}>${escapeHtml(cl.clientName)}</option>`).join('')}</select>`;
+    return `<tr class="${c.on?'':'fs-off'}"><td data-l="Sub reference"><b>${escapeHtml(n)}</b></td><td data-l="Gets commission"><input type="checkbox" ${c.on?'checked':''} onchange="setSubRefCfg(${i},'on',this.checked)"></td><td data-l="Commission %"><input type="number" min="0" max="100" step="0.01" value="${c.pct}" style="width:70px;border:1px solid var(--border);border-radius:6px;padding:6px 8px;" onchange="setSubRefCfg(${i},'pct',this.value)"></td><td data-l="Taken from"><select onchange="setSubRefCfg(${i},'from',this.value)"><option value="client" ${c.from!=='ours'?'selected':''}>Client's share</option><option value="ours" ${c.from==='ours'?'selected':''}>My share</option></select></td><td data-l="His own client record">${own}</td></tr>`; }).join('');
+  return `<div class="section-card"><div class="sc-head"><h3>Sub-reference commission</h3></div><div class="sc-body"><p class="small-muted" style="margin-top:0">Only the sub references you tick get a commission. It is a % of the total profit (sale − applied) and is paid when one of their clients gets the allotment — never when the sub reference himself does. The rate is saved on each sale when you enter it, so changing it here does not touch past sales.</p><div class="table-wrap"><table class="dt fs-tbl" data-enh="1" style="min-width:0"><thead><tr><th>Sub reference</th><th>Gets commission</th><th>%</th><th>Taken from</th><th>His own client record</th></tr></thead><tbody>${rows}</tbody></table></div></div></div>`;
+}
+async function setSubRefCfg(i,k,v){ const n=(S.settings.subReferences||[])[i]; if(n===undefined) return; const all={...subRefCfgAll()}; const c={on:false,pct:10,from:'client',own:null,...(all[n]||{})};
+  if(k==='on') c.on=!!v; else if(k==='pct') c.pct=Math.min(100,Math.max(0,Number(v)||0)); else if(k==='from') c.from=v==='ours'?'ours':'client'; else if(k==='own') c.own=v?Number(v):null;
+  all[n]=c; await saveSetting('subRefCommission',all); render(); }
+
+/* --- ledger --- */
+function commissionPaid(){ return S.payments.filter(p=>p.type==='commission'); }
+function commissionRows(){ const out=[]; S.applications.forEach(a=>{ const c=calcAllotmentSale(a); if(c.applicable&&c.commission>0&&a.commissionTo) out.push({a,subRef:a.commissionTo,commission:c.commission,profit:(Number(a.saleAmount)||0)-(Number(a.amountApplied)||0),from:c.commissionFrom}); }); return out; }
+function commissionSummary(){ const m=new Map(); const get=n=>{ if(!m.has(n)) m.set(n,{name:n,earned:0,paid:0,sales:0}); return m.get(n); };
+  Object.entries(subRefCfgAll()).forEach(([n,c])=>{ if(c.on) get(n); });
+  commissionRows().forEach(r=>{ const x=get(r.subRef); x.earned+=r.commission; x.sales++; });
+  commissionPaid().forEach(p=>{ get(p.subRef||'(unknown)').paid+=Number(p.amount)||0; });
+  return [...m.values()].map(x=>({...x,balance:x.earned-x.paid})).sort((a,b)=>b.balance-a.balance||a.name.localeCompare(b.name)); }
+function reportCommission(){
+  const l=commissionSummary(); const tot=l.reduce((a,x)=>({e:a.e+x.earned,p:a.p+x.paid,b:a.b+x.balance}),{e:0,p:0,b:0});
+  const rows=l.map((x,i)=>`<tr><td><b>${escapeHtml(x.name)}</b>${subRefCfg(x.name)&&subRefCfg(x.name).on?`<div class="small-muted">${subRefCfg(x.name).pct}% · from ${subRefCfg(x.name).from==='ours'?'my':'client\'s'} share</div>`:'<div class="small-muted">commission switched off</div>'}</td><td class="num">${x.sales}</td><td class="num">${fmtMoney(x.earned)}</td><td class="num">${fmtMoney(x.paid)}</td><td class="num"><b class="${x.balance>0.5?'danger':''}">${fmtMoney(x.balance)}</b></td><td class="no-print" style="white-space:nowrap"><button class="btn btn-sm btn-primary" onclick="commissionPay(${i})">Record payment</button> <button class="btn btn-sm btn-ghost" onclick="commissionDetail(${i})">Details</button></td></tr>`).join('');
+  window.__commList=l;
+  return `<div class="kpi-grid sum-grid"><div class="kpi-card"><div class="lbl">Commission earned</div><div class="val">${fmtMoney(tot.e)}</div></div><div class="kpi-card"><div class="lbl">Paid</div><div class="val ok">${fmtMoney(tot.p)}</div></div><div class="kpi-card"><div class="lbl">Still to pay</div><div class="val ${tot.b>0.5?'danger':''}">${fmtMoney(tot.b)}</div></div></div>
+  <div class="section-card"><div class="sc-head"><h3>Sub-reference commission</h3></div><div class="sc-body"><div class="table-wrap"><table class="dt" data-enh="1"><thead><tr><th>Sub reference</th><th class="num">Allotments</th><th class="num">Earned</th><th class="num">Paid</th><th class="num">Balance</th><th class="no-print"></th></tr></thead><tbody>${rows||'<tr><td colspan="6" class="small-muted">No commission yet. Switch it on for a sub reference in Settings.</td></tr>'}</tbody></table></div>
+  <p class="small-muted">Commission is recorded when you save a sale for a client of that sub reference. Sales before this feature are not included.</p></div></div>`;
+}
+function commissionPay(i){ const x=(window.__commList||[])[i]; if(!x) return;
+  openModal(`Commission paid — ${escapeHtml(x.name)}`,`<p class="small-muted" style="margin-top:0">Earned ${fmtMoney(x.earned)} · paid ${fmtMoney(x.paid)} · to pay <b>${fmtMoney(x.balance)}</b></p><div class="form-grid">
+    ${fieldHtml({key:'cpDate',label:'Date',type:'date',required:true},todayStr())}${fieldHtml({key:'cpAmount',label:'Amount (₹)',type:'number',required:true},x.balance>0?x.balance:'')}
+    ${fieldHtml({key:'cpMode',label:'Mode',type:'select',options:PAY_MODES},'UPI')}${fieldHtml({key:'cpNote',label:'Note (optional)',placeholder:'e.g. UPI ref no.'},'')}</div>`,
+    `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="commissionPaySave(${i})">Save</button>`); }
+async function commissionPaySave(i){ const x=(window.__commList||[])[i]; if(!x) return; const f=readFields([{key:'cpDate'},{key:'cpAmount',type:'number'},{key:'cpMode'},{key:'cpNote'}]);
+  if(!f.cpDate){ toast('Date is required','warn'); return; } if(!f.cpAmount||f.cpAmount<=0){ toast('Enter an amount greater than zero','warn'); return; }
+  const rec={clientId:null,type:'commission',subRef:x.name,date:f.cpDate,amount:r2(f.cpAmount),mode:f.cpMode||'Other',note:(f.cpNote||'').trim(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+  const id=await putRec('payments',rec); rec.id=id; S.payments.push(rec); payIdxReset(); await audit('Commission Paid','Payment',id,null,rec); closeModal(); toast('Commission payment saved','ok'); render(); }
+function commissionDetail(i){ const x=(window.__commList||[])[i]; if(!x) return;
+  const rows=commissionRows().filter(r=>r.subRef===x.name).sort((a,b)=>(b.a.saleDate||'').localeCompare(a.a.saleDate||'')).map(r=>{ const c=findClient(r.a.clientId), ip=findIpo(r.a.ipoId); return `<tr><td>${fmtDate(r.a.saleDate)}</td><td>${escapeHtml(c?c.clientName:'')}</td><td>${escapeHtml(ip?ip.ipoName:'')}</td><td class="num">${fmtMoney(r.profit)}</td><td class="num">${r.a.commissionPct}%</td><td class="num"><b>${fmtMoney(r.commission)}</b></td></tr>`; }).join('');
+  const pays=commissionPaid().filter(p=>p.subRef===x.name).sort((a,b)=>b.date.localeCompare(a.date)).map(p=>`<tr><td>${fmtDate(p.date)}</td><td class="num"><b>${fmtMoney(p.amount)}</b></td><td>${escapeHtml(p.mode||'')}</td><td>${escapeHtml(p.note||'')}</td><td><button class="btn btn-sm btn-danger" onclick="commissionPayDelete(${p.id})">Delete</button></td></tr>`).join('');
+  openModal(`Commission — ${escapeHtml(x.name)}`,`<p style="margin-top:0">Earned <b>${fmtMoney(x.earned)}</b> · paid <b>${fmtMoney(x.paid)}</b> · to pay <b class="${x.balance>0.5?'danger':''}">${fmtMoney(x.balance)}</b></p>
+   <h4 style="margin:10px 0 4px">Allotments</h4><div class="table-wrap"><table class="dt" data-enh="1"><thead><tr><th>Sale date</th><th>Client</th><th>IPO</th><th class="num">Total profit</th><th class="num">%</th><th class="num">Commission</th></tr></thead><tbody>${rows||'<tr><td colspan="6" class="small-muted">None yet</td></tr>'}</tbody></table></div>
+   <h4 style="margin:14px 0 4px">Payments</h4><div class="table-wrap"><table class="dt" data-enh="1"><thead><tr><th>Date</th><th class="num">Amount</th><th>Mode</th><th>Note</th><th></th></tr></thead><tbody>${pays||'<tr><td colspan="5" class="small-muted">No payments yet</td></tr>'}</tbody></table></div>`,
+   `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`,true); }
+function commissionPayDelete(id){ const p=S.payments.find(x=>x.id===id); if(!p) return; confirmAction(`Delete this commission payment of ${fmtMoney(p.amount)} on ${fmtDate(p.date)}?`, async()=>{ await delRec('payments',id); S.payments=S.payments.filter(x=>x.id!==id); payIdxReset(); toast('Deleted','ok'); render(); }); }
+(function(){ const _td=todoDigest; todoDigest=function(){ const items=_td.apply(this,arguments); try{ const due=commissionSummary().reduce((a,x)=>a+Math.max(0,x.balance),0); if(due>0.5) items.push({cls:'low',ico:'🤝',text:`${fmtMoney(due)} commission still to pay to sub references`,go:"reportsTab='commission';navigate('reports')"}); }catch(e){} return items; }; })();
 </script>
 </body>
 </html>
